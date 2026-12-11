@@ -138,6 +138,21 @@
     text-align:center; opacity:0; transition:opacity .25s; pointer-events:none; z-index:50;
   }
   #toast.show{opacity:1}
+/* 폰 찾기 */
+#findSheet{position:fixed;inset:0;z-index:70;display:none;background:rgba(0,0,0,.55);align-items:flex-end;justify-content:center}
+#findSheet .box{width:100%;max-width:520px;background:#161b22;border:1px solid #30363d;border-radius:16px 16px 0 0;padding:16px 16px 22px}
+#findSheet h4{margin:0 0 4px;font-size:16px}
+#findSheet .hint{margin:0 0 12px;color:#8b949e;font-size:12.5px;line-height:1.5}
+#findSheet .fr{display:flex;align-items:center;gap:8px;padding:10px 0;border-top:1px solid #21262d}
+#findSheet .fr .nm{flex:1;min-width:0}
+#findSheet .fr .st{font-size:12px;color:#8b949e}
+#findSheet .fr button,#findSheet .fr a{flex:0 0 auto;border:0;border-radius:9px;padding:8px 10px;font-size:13px;font-weight:600;text-decoration:none;background:#2f81f7;color:#fff;cursor:pointer}
+#findSheet .fr .os{background:#30363d;color:#e6edf3}
+#findSheet .close{width:100%;margin-top:12px;background:#30363d;color:#e6edf3;border:0;border-radius:10px;padding:11px;font-size:14px}
+#findAlarm{position:fixed;inset:0;z-index:90;display:none;flex-direction:column;align-items:center;justify-content:center;gap:22px;color:#fff;text-align:center;padding:24px;animation:findflash .5s steps(1) infinite}
+#findAlarm b{font-size:26px}
+#findAlarm button{background:#fff;color:#b4232a;border:0;border-radius:14px;padding:18px 28px;font-size:20px;font-weight:700}
+@keyframes findflash{0%{background:#d1242f}50%{background:#f5f5f5;color:#111}}
 </style>
 </head>
 <body>
@@ -176,12 +191,21 @@
     <div id="ver"></div>
   </section>
 
+  <div id="findSheet"><div class="box">
+    <h4>폰 찾기</h4>
+    <p class="hint">무전기가 켜져 있는 폰은 큰 경보음·진동·화면 깜빡임으로 울립니다.<br>
+    꺼져 있으면 호출을 보내고, 무음·진동도 뚫는 구글·애플 폰 찾기로 이어 드립니다.</p>
+    <div id="findList"></div>
+    <button class="close" id="findClose">닫기</button>
+  </div></div>
+  <div id="findAlarm"><b id="findWho">폰 찾기</b><div>이 폰을 찾고 있습니다</div><button id="findStop">찾았어요 · 끄기</button></div>
   <section id="live">
     <div id="roster"></div>
     <div id="pad">
       <div id="tgt"></div>
       <button id="ptt" disabled>누르고 말하기</button>
       <div class="bar">
+        <button id="findBtn">폰 찾기</button>
         <button id="leave" class="danger">나가기</button>
       </div>
     </div>
@@ -391,6 +415,124 @@
   }
   function buzz(p){ try{ navigator.vibrate && navigator.vibrate(p); }catch(e){} }
 
+  /* ---------------- 폰 찾기 ----------------
+     켜져 있는 폰: 데이터로 '찾기'를 보내 그 폰이 직접 경보를 울린다.
+       음악 소리 경로라 안드로이드 진동 모드에서도 나고(미디어 볼륨 따름),
+       아이폰은 소리 경로를 '재생'으로 둬 무음 스위치를 넘도록 한다.
+     꺼져 있는 폰: 호출을 보내고, 무음·진동을 뚫는 구글·애플 폰 찾기로 안내한다. */
+  var MY_OS = /iPhone|iPad|iPod/i.test(navigator.userAgent) ? "ios"
+            : (/Android/i.test(navigator.userAgent) ? "android" : "");
+  var OS_KEY = "jhwt.os", findFrom = "", findTimer = null, findNodes = [], finding = {};
+  function osStore(){ try{ return JSON.parse(localStorage.getItem(OS_KEY)||"{}"); }catch(e){ return {}; } }
+  function rememberOs(nm, os){
+    if(!nm || !familyName(nm) || (os !== "ios" && os !== "android")) return;
+    var m = osStore(); if(m[nm] === os) return;
+    m[nm] = os; try{ localStorage.setItem(OS_KEY, JSON.stringify(m)); }catch(e){}
+  }
+
+  function startFindAlarm(who){
+    stopFindAlarm(true);
+    audioSession("playback");
+    var c = audioCtx();
+    if(c && c.state === "suspended"){ try{ c.resume(); }catch(e){} }
+    document.getElementById("findWho").textContent = (who ? who + "님이 " : "") + "이 폰을 찾고 있어요";
+    document.getElementById("findAlarm").style.display = "flex";
+    var endAt = Date.now() + 60000;                 /* 최대 1분 */
+    function burst(){
+      if(Date.now() > endAt){ stopFindAlarm(); return; }
+      if(c){
+        var t0 = c.currentTime + 0.02;
+        for(var i=0;i<4;i++){                       /* 오르내리는 경보음 */
+          var o = c.createOscillator(), g = c.createGain();
+          o.type = "square";
+          o.frequency.setValueAtTime(950, t0 + i*0.5);
+          o.frequency.linearRampToValueAtTime(1650, t0 + i*0.5 + 0.25);
+          o.frequency.linearRampToValueAtTime(950, t0 + i*0.5 + 0.5);
+          g.gain.setValueAtTime(0.0001, t0 + i*0.5);
+          g.gain.exponentialRampToValueAtTime(0.6, t0 + i*0.5 + 0.02);
+          g.gain.setValueAtTime(0.6, t0 + i*0.5 + 0.46);
+          g.gain.exponentialRampToValueAtTime(0.0001, t0 + i*0.5 + 0.5);
+          o.connect(g); g.connect(c.destination);
+          o.start(t0 + i*0.5); o.stop(t0 + i*0.5 + 0.52);
+          findNodes.push(o);
+        }
+      }
+      buzz([400,100,400,100,400,600]);
+      findTimer = setTimeout(burst, 2000);
+    }
+    burst();
+  }
+  function stopFindAlarm(silent){
+    clearTimeout(findTimer); findTimer = null;
+    findNodes.forEach(function(o){ try{ o.stop(); }catch(e){} try{ o.disconnect(); }catch(e){} });
+    findNodes = [];
+    buzz(0);
+    var a = document.getElementById("findAlarm");
+    if(a) a.style.display = "none";
+    if(!silent && findFrom && conns[findFrom]){
+      try{ conns[findFrom].send({ t:"found" }); }catch(e){}
+    }
+    if(!silent) findFrom = "";
+  }
+  function onFound(nm){
+    Object.keys(finding).forEach(function(k){ if(finding[k] === nm) delete finding[k]; });
+    toast((nm || "상대") + " 폰을 찾았습니다");
+    if(document.getElementById("findSheet").style.display === "flex") renderFind();
+  }
+
+  function osLinks(nm){
+    var os = osStore()[nm];
+    var a = '<a class="os" href="https://android.com/find" target="_blank" rel="noopener">구글 찾기</a>';
+    var i = '<a class="os" href="https://www.icloud.com/find" target="_blank" rel="noopener">애플 찾기</a>';
+    return os === "android" ? a : (os === "ios" ? i : a + i);
+  }
+  function renderFind(){
+    var html = "", onIds = {}, seen = {};
+    openIds().forEach(function(id){ if(names[id]) onIds[names[id]] = id; });
+    var list = [];
+    ROSTER.forEach(function(r){ list.push(r.name); });
+    knownNames().forEach(function(nm){ if(list.indexOf(nm) < 0) list.push(nm); });
+    list.forEach(function(nm){
+      if(!nm || nm === myName || seen[nm]) return;
+      seen[nm] = 1;
+      var id = onIds[nm];
+      if(id){
+        var busy = finding[id] ? "울리는 중…" : "무전기 켜져 있음";
+        html += '<div class="fr"><span class="nm">'+esc(nm)+'<br><span class="st">'+busy+'</span></span>'
+              + '<button data-find="'+esc(id)+'" data-nm="'+esc(nm)+'">'+(finding[id] ? "다시 울리기" : "울리기")+'</button></div>';
+      } else {
+        html += '<div class="fr"><span class="nm">'+esc(nm)+'<br><span class="st">무전기 꺼져 있음</span></span>'
+              + '<button data-callnm="'+esc(nm)+'">호출</button>' + osLinks(nm) + '</div>';
+      }
+    });
+    if(!html) html = '<p class="hint">아직 등록된 가족이 없습니다</p>';
+    var box = document.getElementById("findList");
+    box.innerHTML = html;
+    Array.prototype.forEach.call(box.querySelectorAll("[data-find]"), function(b){
+      b.onclick = function(){
+        var id = b.dataset.find;
+        if(!conns[id]){ toast("연결이 끊겼습니다"); renderFind(); return; }
+        try{ conns[id].send({ t:"find", from: myName }); }catch(e){ toast("보내지 못했습니다"); return; }
+        finding[id] = b.dataset.nm;
+        toast(b.dataset.nm + " 폰을 울리는 중입니다");
+        renderFind();
+      };
+    });
+    Array.prototype.forEach.call(box.querySelectorAll("[data-callnm]"), function(b){
+      b.onclick = function(){
+        var nm = b.dataset.callnm, rid = "";
+        for(var i=0;i<members.length;i++) if(members[i].name === nm) rid = members[i].id;
+        if(!rid) for(var j=0;j<ROSTER.length;j++) if(ROSTER[j].name === nm) rid = ROSTER[j].id;
+        if(!rid){ toast("호출할 번호를 아직 모릅니다"); return; }
+        ringOne(rid, nm);
+      };
+    });
+  }
+  function openFind(){
+    renderFind();
+    document.getElementById("findSheet").style.display = "flex";
+  }
+
   // 예약 발음 — 벨소리를 미리 일정에 걸어둔다
   var ringNodes = [];
   function tone(at, freq, dur, vol){
@@ -442,6 +584,16 @@
     }catch(e){}
   }
   /* 울리는 동안 화면 위에 뜨는 '호출 끄기' 띠 */
+  try{
+    document.getElementById("findBtn").onclick = openFind;
+    document.getElementById("findClose").onclick = function(){
+      document.getElementById("findSheet").style.display = "none";
+    };
+    document.getElementById("findSheet").onclick = function(e){
+      if(e.target === this) this.style.display = "none";
+    };
+    document.getElementById("findStop").onclick = function(){ stopFindAlarm(); };
+  }catch(e){}
   function showRingBar(who){
     var b = document.getElementById("ringbar");
     if(!b){
@@ -572,6 +724,32 @@
     { urls: "turn:global.relay.metered.ca:443",                username: TURN_USER, credential: TURN_PASS },
     { urls: "turns:global.relay.metered.ca:443?transport=tcp", username: TURN_USER, credential: TURN_PASS }
   ];
+  /* 중계 서버: Cloudflare(매달 1,000GB 무료)를 서버에서 받아 쓰고,
+     못 받으면 위의 Metered 를 그대로 쓴다. Cloudflare 키는 서버에만 있다. */
+  var METERED_ICE = ICE, ICE_SRC = "M", TURN_CACHE = "jhwt.turn";
+  function useCloud(list){
+    ICE = [{ urls: "stun:stun.l.google.com:19302" }].concat(list);
+    ICE_SRC = "CF";
+    try{ if(peer && peer.options && peer.options.config) peer.options.config.iceServers = ICE; }catch(e){}
+  }
+  async function loadTurn(){
+    try{
+      var c = JSON.parse(localStorage.getItem(TURN_CACHE) || "null");
+      if(c && c.exp > Date.now() + 3600000 && c.ice && c.ice.length){ useCloud(c.ice); return true; }
+    }catch(e){}
+    try{
+      var j = await apiRead("turn", {});
+      if(j && j.ok && j.iceServers && j.iceServers.length){
+        try{ localStorage.setItem(TURN_CACHE, JSON.stringify({ exp: Date.now() + (j.ttl||86400)*1000, ice: j.iceServers })); }catch(e){}
+        useCloud(j.iceServers);
+        return true;
+      }
+    }catch(e){}
+    return false;                     /* 실패하면 Metered 그대로 */
+  }
+  setTimeout(loadTurn, 0);                       /* 스크립트가 다 읽힌 뒤에 */
+  setInterval(loadTurn, 30*60*1000);             /* 30분마다 유효기간 확인 */
+
   /* 점검용: test- 채널에서 ?ice=relay 를 붙이면 중계만 쓰도록 강제한다 */
   var FAKEMIC = false;
   try{ FAKEMIC = new URLSearchParams(location.search).get("fakemic") === "1"; }catch(e){}
@@ -591,7 +769,7 @@
       p.on("open", function(){
         if(done) return; done=true; clearTimeout(t);
         peer=p; myPeerId=id; mySlot=slot||0;
-        try{ showVer("자리 " + id.split("-").slice(2).join("-")); }catch(e){}
+        try{ showVer("자리 " + id.split("-").slice(2).join("-") + " · 중계 " + ICE_SRC); }catch(e){}
         res(true);
       });
       p.on("error", function(e){
@@ -741,7 +919,7 @@
       delete pending[id];
       conns[id] = dc;
       lastSeen[id] = Date.now();
-      dc.send({t:"hi", name:myName, pid:myPid, key:myKey});
+      dc.send({t:"hi", name:myName, pid:myPid, key:myKey, os:MY_OS});
       placeCall(id);
       render();
     });
@@ -764,7 +942,8 @@
         rememberName(m.name);
         if(m.pid) rememberPid(m.name, m.pid);
         if(m.key) rememberKey(m.name, m.key);
-        if(!dc.__greeted){ dc.__greeted = true; try{ dc.send({t:"hi", name:myName, pid:myPid, key:myKey}); }catch(e){} }
+        if(m.os) rememberOs(m.name, m.os);
+        if(!dc.__greeted){ dc.__greeted = true; try{ dc.send({t:"hi", name:myName, pid:myPid, key:myKey, os:MY_OS}); }catch(e){} }
         sendPeers(dc);
       }
       else if(m.t==="talk"){
@@ -774,6 +953,8 @@
       }
       else if(m.t==="stop"){ talking[id]=false; dmFrom[id]=false; }
       else if(m.t==="bye"){ drop(id); return; }
+      else if(m.t==="find"){ startFindAlarm(m.from || names[id] || ""); findFrom = id; return; }
+      else if(m.t==="found"){ onFound(names[id] || ""); return; }
       render();
     });
     dc.on("close", function(){ drop(id); });
@@ -888,6 +1069,7 @@
       conns={}; pending={}; calls={}; clones={}; talking={}; dmFrom={}; lastSeen={};
       peer = null;
 
+      await Promise.race([loadTurn(), new Promise(function(r){ setTimeout(r, 3000); })]);
       var ok = await claimMine();
       if(ok){
         attachPeerHandlers();
@@ -976,6 +1158,7 @@
 
     joinBtn.textContent="채널 접속 중…";
     var ok=false;
+    await Promise.race([loadTurn(), new Promise(function(r){ setTimeout(r, 3000); })]);
     ok = await claimMine();
     if(!ok){
       joinBtn.disabled=false; joinBtn.textContent="접속하기";
@@ -1299,7 +1482,7 @@
       if(!j.ok) throw new Error(j.err || "등록 실패");
       myEndpoint = sub.endpoint;
       try{ myPid = await pidOf(sub.endpoint); }catch(e){}
-      openIds().forEach(function(id){ try{ conns[id].send({t:"hi", name:myName, pid:myPid, key:myKey}); }catch(e){} });
+      openIds().forEach(function(id){ try{ conns[id].send({t:"hi", name:myName, pid:myPid, key:myKey, os:MY_OS}); }catch(e){} });
       rememberName(nm);
       pushUI();
       loadMembers();
