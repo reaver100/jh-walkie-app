@@ -724,32 +724,6 @@
     { urls: "turn:global.relay.metered.ca:443",                username: TURN_USER, credential: TURN_PASS },
     { urls: "turns:global.relay.metered.ca:443?transport=tcp", username: TURN_USER, credential: TURN_PASS }
   ];
-  /* 중계 서버: Cloudflare(매달 1,000GB 무료)를 서버에서 받아 쓰고,
-     못 받으면 위의 Metered 를 그대로 쓴다. Cloudflare 키는 서버에만 있다. */
-  var METERED_ICE = ICE, ICE_SRC = "M", TURN_CACHE = "jhwt.turn";
-  function useCloud(list){
-    ICE = [{ urls: "stun:stun.l.google.com:19302" }].concat(list);
-    ICE_SRC = "CF";
-    try{ if(peer && peer.options && peer.options.config) peer.options.config.iceServers = ICE; }catch(e){}
-  }
-  async function loadTurn(){
-    try{
-      var c = JSON.parse(localStorage.getItem(TURN_CACHE) || "null");
-      if(c && c.exp > Date.now() + 3600000 && c.ice && c.ice.length){ useCloud(c.ice); return true; }
-    }catch(e){}
-    try{
-      var j = await apiRead("turn", {});
-      if(j && j.ok && j.iceServers && j.iceServers.length){
-        try{ localStorage.setItem(TURN_CACHE, JSON.stringify({ exp: Date.now() + (j.ttl||86400)*1000, ice: j.iceServers })); }catch(e){}
-        useCloud(j.iceServers);
-        return true;
-      }
-    }catch(e){}
-    return false;                     /* 실패하면 Metered 그대로 */
-  }
-  setTimeout(loadTurn, 0);                       /* 스크립트가 다 읽힌 뒤에 */
-  setInterval(loadTurn, 30*60*1000);             /* 30분마다 유효기간 확인 */
-
   /* 점검용: test- 채널에서 ?ice=relay 를 붙이면 중계만 쓰도록 강제한다 */
   var FAKEMIC = false;
   try{ FAKEMIC = new URLSearchParams(location.search).get("fakemic") === "1"; }catch(e){}
@@ -769,7 +743,7 @@
       p.on("open", function(){
         if(done) return; done=true; clearTimeout(t);
         peer=p; myPeerId=id; mySlot=slot||0;
-        try{ showVer("자리 " + id.split("-").slice(2).join("-") + " · 중계 " + ICE_SRC); }catch(e){}
+        try{ showVer("자리 " + id.split("-").slice(2).join("-")); }catch(e){}
         res(true);
       });
       p.on("error", function(e){
@@ -1069,7 +1043,6 @@
       conns={}; pending={}; calls={}; clones={}; talking={}; dmFrom={}; lastSeen={};
       peer = null;
 
-      await Promise.race([loadTurn(), new Promise(function(r){ setTimeout(r, 3000); })]);
       var ok = await claimMine();
       if(ok){
         attachPeerHandlers();
@@ -1158,7 +1131,6 @@
 
     joinBtn.textContent="채널 접속 중…";
     var ok=false;
-    await Promise.race([loadTurn(), new Promise(function(r){ setTimeout(r, 3000); })]);
     ok = await claimMine();
     if(!ok){
       joinBtn.disabled=false; joinBtn.textContent="접속하기";
@@ -1323,6 +1295,9 @@
   /* ---------- 푸시 호출 (앱이 꺼져 있어도 울림) ---------- */
   var VAPID_PUB = "BFdAOvacqW4B7n5n_6BO-8_bRjlj_6j-f3nKOR_RBsJXVgdplNzPclY36bZ9dE4OVHBjv2h_OUd5EdcGpMAyMPA";
   var myEndpoint = "", members = [], myPid = "";
+  /* 서버가 준 최신 번호. 가족끼리 전해 받은 번호보다 항상 우선한다
+     (옛 번호가 전해져 와도 최신 번호를 덮어쓰지 않게). */
+  var serverPid = {};
 
   /* 서버는 등록 주소를 SHA-256 으로 줄여 번호로 쓴다. 같은 방식으로 내 번호를 구한다 */
   async function pidOf(endpoint){
@@ -1349,6 +1324,7 @@
   function applyPids(){
     var m = pidMap(), changed = false;
     Object.keys(m).forEach(function(nm){
+      if(serverPid[nm]) return;                 /* 서버 번호가 있으면 그게 최신 */
       var hit = null;
       for(var i=0;i<members.length;i++) if(members[i].name === nm) hit = members[i];
       if(hit){ if(hit.id !== m[nm]){ hit.id = m[nm]; changed = true; } }
@@ -1404,7 +1380,12 @@
       var j = await apiRead("subs", { action:"list" });
       if(j.ok && Array.isArray(j.members) && j.members.length){
         members = j.members;
-        for(var i=0;i<members.length;i++) rememberName(members[i].name);
+        serverPid = {};
+        for(var i=0;i<members.length;i++){
+          rememberName(members[i].name);
+          serverPid[members[i].name] = members[i].id;
+          rememberPid(members[i].name, members[i].id);   /* 기억해 둔 번호도 최신으로 */
+        }
         try{ localStorage.setItem(ROSTER_KEY, JSON.stringify(members)); }catch(e){}
         applyPids();
         if(joined) render();
@@ -1428,7 +1409,7 @@
          아는 번호가 여러 개면 모두 보낸다 — 죽은 번호는 아무 일도 일어나지 않는다 */
       var tries = [], pm = pidMap();
       function add(x){ if(x && /^[a-f0-9]{32}$/.test(x) && tries.indexOf(x) < 0) tries.push(x); }
-      add(id); add(pm[nm]);
+      add(serverPid[nm]); add(id); add(pm[nm]);
       for(var r=0;r<ROSTER.length;r++) if(ROSTER[r].name === nm) add(ROSTER[r].id);
       for(var mi=0;mi<members.length;mi++) if(members[mi].name === nm) add(members[mi].id);
 
